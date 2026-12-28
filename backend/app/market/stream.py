@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from collections.abc import AsyncGenerator
 
 from fastapi import APIRouter, Request
@@ -14,7 +15,7 @@ from .cache import PriceCache
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/stream", tags=["streaming"])
+HEARTBEAT_SECONDS = 15.0
 
 
 def create_stream_router(price_cache: PriceCache) -> APIRouter:
@@ -22,6 +23,7 @@ def create_stream_router(price_cache: PriceCache) -> APIRouter:
 
     This factory pattern lets us inject the PriceCache without globals.
     """
+    router = APIRouter(prefix="/api/stream", tags=["streaming"])
 
     @router.get("/prices")
     async def stream_prices(request: Request) -> StreamingResponse:
@@ -32,6 +34,7 @@ def create_stream_router(price_cache: PriceCache) -> APIRouter:
 
             data: {"AAPL": {"ticker": "AAPL", "price": 190.50, ...}, ...}
 
+        Every event is a full snapshot: a ticker missing from it is no longer tracked.
         Includes a retry directive so the browser auto-reconnects on
         disconnection (EventSource built-in behavior).
         """
@@ -55,13 +58,15 @@ async def _generate_events(
 ) -> AsyncGenerator[str, None]:
     """Async generator that yields SSE-formatted price events.
 
-    Sends all prices every `interval` seconds. Stops when the client
-    disconnects (detected via request.is_disconnected()).
+    Checks the cache every `interval` seconds and sends all prices if anything
+    changed, or a comment line if nothing was sent for HEARTBEAT_SECONDS. Stops
+    when the client disconnects (detected via request.is_disconnected()).
     """
     # Tell the client to retry after 1 second if the connection drops
     yield "retry: 1000\n\n"
 
     last_version = -1
+    last_sent = time.monotonic()
     client_ip = request.client.host if request.client else "unknown"
     logger.info("SSE client connected: %s", client_ip)
 
@@ -75,13 +80,15 @@ async def _generate_events(
             current_version = price_cache.version
             if current_version != last_version:
                 last_version = current_version
+                last_sent = time.monotonic()
                 prices = price_cache.get_all()
-
-                if prices:
-                    data = {ticker: update.to_dict() for ticker, update in prices.items()}
-                    payload = json.dumps(data)
-                    yield f"data: {payload}\n\n"
+                data = {ticker: update.to_dict() for ticker, update in prices.items()}
+                yield f"data: {json.dumps(data)}\n\n"
+            elif time.monotonic() - last_sent >= HEARTBEAT_SECONDS:
+                last_sent = time.monotonic()
+                yield ": keep-alive\n\n"
 
             await asyncio.sleep(interval)
     except asyncio.CancelledError:
         logger.info("SSE stream cancelled for: %s", client_ip)
+        raise

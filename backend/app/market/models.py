@@ -14,22 +14,26 @@ class PriceUpdate:
     price: float
     previous_price: float
     timestamp: float = field(default_factory=time.time)  # Unix seconds
+    reference_price: float | None = None  # Baseline for the "daily change" column
 
     @property
     def change(self) -> float:
-        """Absolute price change from previous update."""
+        """Absolute price change from the previous update (tick-to-tick)."""
         return round(self.price - self.previous_price, 4)
 
     @property
     def change_percent(self) -> float:
-        """Percentage change from previous update."""
-        if self.previous_price == 0:
-            return 0.0
-        return round((self.price - self.previous_price) / self.previous_price * 100, 4)
+        """Percentage change from the previous update (tick-to-tick)."""
+        return _percent(self.price, self.previous_price)
+
+    @property
+    def day_change_percent(self) -> float:
+        """Percentage change from the reference price (0.0 if there is none)."""
+        return _percent(self.price, self.reference_price)
 
     @property
     def direction(self) -> str:
-        """'up', 'down', or 'flat'."""
+        """'up', 'down', or 'flat' relative to the previous update."""
         if self.price > self.previous_price:
             return "up"
         elif self.price < self.previous_price:
@@ -46,4 +50,12 @@ class PriceUpdate:
             "change": self.change,
             "change_percent": self.change_percent,
             "direction": self.direction,
+            "reference_price": self.reference_price,
+            "day_change_percent": self.day_change_percent,
         }
+
+
+def _percent(price: float, base: float | None) -> float:
+    if not base:
+        return 0.0
+    return round((price - base) / base * 100, 4)

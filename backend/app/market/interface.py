@@ -5,6 +5,10 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 
 
+class MarketDataUnavailableError(Exception):
+    """The provider permanently rejected us (bad key, or plan lacks access)."""
+
+
 class MarketDataSource(ABC):
     """Contract for market data providers.
 
@@ -20,7 +24,11 @@ class MarketDataSource(ABC):
         await source.remove_ticker("GOOGL")
         # ... app shutting down ...
         await source.stop()
+
+    Tickers are normalized by the source; an invalid symbol raises ValueError.
     """
+
+    name: str  # "simulator" or "massive"; surfaced by /api/health
 
     @abstractmethod
     async def start(self, tickers: list[str]) -> None:
@@ -28,6 +36,9 @@ class MarketDataSource(ABC):
 
         Starts a background task that periodically writes to the PriceCache.
         Must be called exactly once. Calling start() twice is undefined behavior.
+
+        Raises MarketDataUnavailableError if the provider rejects the credentials.
+        Transient failures are logged and retried, never raised.
         """
 
     @abstractmethod

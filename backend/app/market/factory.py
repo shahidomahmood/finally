@@ -6,7 +6,7 @@ import logging
 import os
 
 from .cache import PriceCache
-from .interface import MarketDataSource
+from .interface import MarketDataSource, MarketDataUnavailableError
 from .massive_client import MassiveDataSource
 from .simulator import SimulatorDataSource
 
@@ -25,7 +25,20 @@ def create_market_data_source(price_cache: PriceCache) -> MarketDataSource:
 
     if api_key:
         logger.info("Market data source: Massive API (real data)")
-        return MassiveDataSource(api_key=api_key, price_cache=price_cache)
+        interval = float(os.environ.get("MASSIVE_POLL_INTERVAL") or 15.0)
+        return MassiveDataSource(api_key=api_key, price_cache=price_cache, poll_interval=interval)
     else:
         logger.info("Market data source: GBM Simulator")
         return SimulatorDataSource(price_cache=price_cache)
+
+
+async def start_market_data(price_cache: PriceCache, tickers: list[str]) -> MarketDataSource:
+    """Create and start a source, using the simulator if Massive rejects the key."""
+    source = create_market_data_source(price_cache)
+    try:
+        await source.start(tickers)
+    except MarketDataUnavailableError as e:
+        logger.error("%s. Falling back to SIMULATED prices.", e)
+        source = SimulatorDataSource(price_cache=price_cache)
+        await source.start(tickers)
+    return source
